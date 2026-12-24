@@ -122,16 +122,19 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
         <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
           <Input
             placeholder={t("domain (e.g. target.example.com)")}
+            aria-label={t("domain (e.g. target.example.com)")}
             value={domain}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { domain: e.target.value } })}
           />
           <Input
             placeholder={t("email or username")}
+            aria-label={t("email or username")}
             value={username}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { username: e.target.value } })}
           />
           <Input
             placeholder={t("password (empty = agent generates)")}
+            aria-label={t("password (empty = agent generates)")}
             type="text"
             value={password}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
@@ -142,6 +145,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
           <Input
             className="sm:col-span-4"
             placeholder={t("note (optional, e.g. program alias account)")}
+            aria-label={t("note (optional, e.g. program alias account)")}
             value={note}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
           />
