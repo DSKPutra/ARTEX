@@ -11,10 +11,10 @@ ARG FFUF_VERSION=v2.3.0
 ARG FFUF_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
 ARG FFUF_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
 RUN set -eux; \
-    case "${TARGETARCH:-amd64}" in \
+    case "${TARGETARCH}" in \
       amd64) FFUF_ARCH=amd64; FFUF_SUM="$FFUF_SHA256_AMD64" ;; \
       arm64) FFUF_ARCH=arm64; FFUF_SUM="$FFUF_SHA256_ARM64" ;; \
-      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
     esac; \
     mkdir -p /out /tmp/ffuf/x; \
     asset="ffuf_${FFUF_VERSION#v}_linux_${FFUF_ARCH}.tar.gz"; \
@@ -42,12 +42,23 @@ COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/
 COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
 COPY cmd/artex-adb/ ./cmd/artex-adb/
 COPY cmd/artex-android-surface/ ./cmd/artex-android-surface/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface
+# Fail closed if BuildKit did not supply the target architecture, as in
+# Dockerfile.runner: an empty TARGETARCH would let Go fall back to the
+# build host architecture, which is how an amd64 binary can end up in a
+# linux/arm64 image (#1458). The go version check then proves the
+# binaries really are for TARGETARCH (all six share the GOARCH above).
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64|arm64) ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface; \
+    go version -m /out/artex-exec-wrap | grep -q "GOARCH=${TARGETARCH}"
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
@@ -107,15 +118,18 @@ RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 
 # for amd64; on arm64 the shim stays installed and reports the missing client.
 RUN set -eux; \
     mkdir -p /usr/local/lib/artex-adb; \
-    if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-        "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
-        -o /tmp/platform-tools.zip; \
-      echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
-      python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
-      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
-      rm -rf /tmp/platform-tools.zip /tmp/pt; \
-    fi
+    case "${TARGETARCH}" in \
+      amd64) \
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+          "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
+          -o /tmp/platform-tools.zip; \
+        echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+        python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
+        install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
+        rm -rf /tmp/platform-tools.zip /tmp/pt ;; \
+      arm64) ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap

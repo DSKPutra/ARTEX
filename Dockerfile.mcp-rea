@@ -12,10 +12,21 @@ COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
 COPY cmd/artex-adb/ ./cmd/artex-adb/
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-mcp-bridge ./cmd/artex-mcp-bridge \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-adb-broker ./cmd/artex-adb-broker \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/adb ./cmd/artex-adb
+# Fail closed if BuildKit did not supply the target architecture, as in
+# Dockerfile.runner: an empty TARGETARCH would let Go fall back to the
+# build host architecture, which is how an amd64 binary can end up in a
+# linux/arm64 image (#1458). The go version check then proves the
+# binaries really are for TARGETARCH (all four share the GOARCH above).
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64|arm64) ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-mcp-bridge ./cmd/artex-mcp-bridge; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-adb-broker ./cmd/artex-adb-broker; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/adb ./cmd/artex-adb; \
+    go version -m /out/artex-mcp-bridge | grep -q "GOARCH=${TARGETARCH}"
 
 FROM eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf AS java
 
@@ -34,15 +45,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # publishes Linux platform-tools only for amd64; the shim reports it if missing.
 RUN set -eux; \
     mkdir -p /usr/local/lib/artex-adb; \
-    if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
-      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-        "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
-        -o /tmp/platform-tools.zip; \
-      echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
-      python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
-      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
-      rm -rf /tmp/platform-tools.zip /tmp/pt; \
-    fi
+    case "${TARGETARCH}" in \
+      amd64) \
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+          "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
+          -o /tmp/platform-tools.zip; \
+        echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+        python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
+        install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
+        rm -rf /tmp/platform-tools.zip /tmp/pt ;; \
+      arm64) ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac
 COPY --from=build /out/ /usr/local/bin/
 USER 10001:10001
 WORKDIR /workspace
@@ -69,10 +83,10 @@ RUN set -eux; \
       echo "frida version mismatch: package-lock installed ${got_frida}, ARG FRIDA_VERSION=${FRIDA_VERSION}" >&2; \
       exit 1; \
     fi; \
-    case "${TARGETARCH:-amd64}" in \
+    case "${TARGETARCH}" in \
       amd64) FRIDA_ARCH=x64; FRIDA_SUM="${FRIDA_NAPI_SHA256_AMD64}" ;; \
       arm64) FRIDA_ARCH=arm64; FRIDA_SUM="${FRIDA_NAPI_SHA256_ARM64}" ;; \
-      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
     esac; \
     asset="frida-v${FRIDA_VERSION}-napi-v8-linux-${FRIDA_ARCH}.tar.gz"; \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
