@@ -26,6 +26,7 @@ jobs:
       shell: ${{ steps.filter.outputs.shell }}
       helm: ${{ steps.filter.outputs.helm }}
       jepa: ${{ steps.filter.outputs.jepa }}
+      docker: ${{ steps.filter.outputs.docker }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push'
@@ -68,6 +69,20 @@ jobs:
               - 'jepa_service/**'
               - 'jepa/testdata/wire/**'
               - 'Dockerfile.jepa'
+              - '.github/**'
+            # The small images the docker job builds, and everything they copy.
+            docker:
+              - 'Dockerfile.runner'
+              - 'Dockerfile.egress-proxy'
+              - 'egress-guard/Dockerfile'
+              - 'egress-guard/entrypoint.sh'
+              - 'go.mod'
+              - 'go.sum'
+              - 'landlock/**'
+              - 'sandbox/**'
+              - 'internal/managementnet/**'
+              - 'cmd/artex-runner/**'
+              - 'cmd/artex-egress-proxy/**'
               - '.github/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
@@ -512,3 +527,35 @@ jobs:
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
       - run: python3 -m unittest discover -s skills/api-recon/scripts -p 'test_*.py' -v
       - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
+
+  # Build the small images on every change that can break them, without
+  # pushing. Until now the only Docker builds ran in release.yml on a tag
+  # (or a manual dry run), so a broken Dockerfile.runner,
+  # Dockerfile.egress-proxy or egress-guard/Dockerfile was first seen at
+  # release time. The panel, worker, mcp-rea and jepa images stay out:
+  # they pull apt packages, frida and PyTorch and take far longer; the
+  # release workflow builds them for both platforms.
+  #
+  # linux/amd64 is built in full. For linux/arm64 only the Go build stage
+  # runs: it cross-compiles on the build platform ($BUILDPLATFORM), so it
+  # exercises the TARGETARCH handling that produced the wrong-architecture
+  # binaries in #1458 without needing QEMU for the runtime stage's apt.
+  docker:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.docker == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: build linux/amd64 images (no push)
+        run: |
+          docker buildx build --platform linux/amd64 -f Dockerfile.runner .
+          docker buildx build --platform linux/amd64 -f Dockerfile.egress-proxy .
+          docker buildx build --platform linux/amd64 -f egress-guard/Dockerfile egress-guard
+      - name: cross-compile linux/arm64 build stages (no push)
+        run: |
+          docker buildx build --platform linux/arm64 --target build -f Dockerfile.runner .
+          docker buildx build --platform linux/arm64 --target build -f Dockerfile.egress-proxy .
