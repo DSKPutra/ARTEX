@@ -6,6 +6,7 @@ COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
+COPY internal/proxyguard/ ./internal/proxyguard/
 COPY cmd/artex-runner/ ./cmd/artex-runner/
 ARG ARTEX_VERSION=dev
 ARG TARGETOS=linux
@@ -39,5 +40,10 @@ RUN set -eu; \
       amd64:3e00|arm64:b700) ;; \
       *) echo "artex-runner architecture mismatch: image is ${arch}, ELF machine is ${machine}" >&2; exit 1 ;; \
     esac
+ARG ARTEX_VERSION=dev
+ARG ARTEX_REVISION=
+LABEL org.opencontainers.image.title="ARTEX runner" \
+      org.opencontainers.image.version="${ARTEX_VERSION}" \
+      org.opencontainers.image.revision="${ARTEX_REVISION}"
 EXPOSE 8789
 ENTRYPOINT ["/usr/local/bin/artex-runner"]
