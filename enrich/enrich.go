@@ -24,7 +24,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -33,6 +35,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
+	"golang.org/x/net/html/charset"
 )
 
 // dnsResolversEnv selects the resolvers DNS enrichment may query. DNS leaves the
@@ -139,6 +142,8 @@ type Engine struct {
 
 	jobs   chan job
 	cool   sync.Map // dedup/cooldown: "kind:id" -> time.Time (last run)
+	coolMu sync.Mutex
+	coolN  atomic.Int64 // approximate size of cool, for the eviction sweep
 	once   sync.Once
 	closed chan struct{}
 }
@@ -442,18 +447,48 @@ func (e *Engine) worker() {
 // onCooldown returns true (skip) if this (kind,id[,task]) ran within the
 // cooldown window. The writing task scopes the key so a new owner's fresh
 // enrichment request is not dropped by the previous owner's attempt.
+// maxCooldownEntries bounds the cooldown map: past it, expired entries are
+// swept so a long-lived engine does not remember every (kind, asset, task)
+// it has ever enriched.
+const maxCooldownEntries = 4096
+
 func (e *Engine) onCooldown(j job) bool {
 	key := string(rune(j.kind)) + ":" + itoa(j.id)
 	if j.taskID > 0 {
 		key += ":" + itoa(j.taskID)
 	}
+	now := time.Now()
 	if v, ok := e.cool.Load(key); ok {
-		if t, ok := v.(time.Time); ok && time.Since(t) < cooldown {
+		if t, ok := v.(time.Time); ok && now.Sub(t) < cooldown {
 			return true
 		}
+	} else {
+		e.coolN.Add(1)
 	}
-	e.cool.Store(key, time.Now())
+	e.cool.Store(key, now)
+	if e.coolN.Load() > maxCooldownEntries {
+		e.sweepCooldown(now)
+	}
 	return false
+}
+
+// sweepCooldown deletes entries whose cooldown has expired and recounts the
+// map. One sweep at a time; a concurrent caller skips it.
+func (e *Engine) sweepCooldown(now time.Time) {
+	if !e.coolMu.TryLock() {
+		return
+	}
+	defer e.coolMu.Unlock()
+	var kept int64
+	e.cool.Range(func(key, value any) bool {
+		if t, ok := value.(time.Time); !ok || now.Sub(t) >= cooldown {
+			e.cool.Delete(key)
+			return true
+		}
+		kept++
+		return true
+	})
+	e.coolN.Store(kept)
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -568,7 +603,7 @@ func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
-	title := extractTitle(body)
+	title := extractTitle(declaredToUTF8(body, resp.Header.Get("Content-Type")))
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,
@@ -593,6 +628,25 @@ func probedLength(declared int64, read int, readErr error) *int64 {
 	}
 	n := int64(read)
 	return &n
+}
+
+// declaredToUTF8 decodes a page the way a browser does: from its byte order
+// mark, its Content-Type header or its <meta> tag, else as Windows-1252 when the
+// title is not UTF-8.
+func declaredToUTF8(body []byte, contentType string) []byte {
+	enc, name, certain := charset.DetermineEncoding(body, contentType)
+	if name == "utf-8" || name == "replacement" {
+		return body
+	}
+	// windows-1252 is also the default for a page that declares nothing.
+	if name == "windows-1252" && !certain && utf8.Valid(reTitle.Find(body)) {
+		return body
+	}
+	out, err := enc.NewDecoder().Bytes(body)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func extractTitle(body []byte) string {
