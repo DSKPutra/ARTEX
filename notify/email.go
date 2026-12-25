@@ -206,15 +206,20 @@ func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
 	d := deliveryDialer(addr, emailDialTimeout)
-	var conn net.Conn
-	var err error
-	if implicitTLS {
-		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
-	} else {
-		conn, err = d.DialContext(ctx, "tcp", addr)
-	}
+	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
+	}
+	if implicitTLS {
+		// HandshakeContext, not tls.DialWithDialer: the latter ignores ctx,
+		// so a cancelled delivery could not interrupt a stuck handshake.
+		_ = conn.SetDeadline(time.Now().Add(emailDialTimeout))
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
+		}
+		conn = tlsConn
 	}
 	_ = conn.SetDeadline(time.Now().Add(emailSessionTimeout))
 	client, err := smtp.NewClient(conn, host)
