@@ -57,9 +57,14 @@ func (q *ftsQueue) resume() {
 	var jobs []ftsJob
 	for rows.Next() {
 		var j ftsJob
-		if err := rows.Scan(&j.rowid, &j.id); err == nil {
-			jobs = append(jobs, j)
+		if err := rows.Scan(&j.rowid, &j.id); err != nil {
+			slog.Error("[traffic] failed to scan a pending full-text entry; it stays unindexed until the next start", "err", err)
+			continue
 		}
+		jobs = append(jobs, j)
+	}
+	if err := rows.Err(); err != nil {
+		slog.Error("[traffic] reading pending full-text entries stopped early; the rest stay unindexed until the next start", "err", err)
 	}
 	rows.Close()
 	if len(jobs) > 0 {
