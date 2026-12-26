@@ -32,6 +32,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
+      # Same as docker-compose.yml: password (SCRAM) for every TCP
+      # connection from another container, so the agent executor cannot
+      # reach PostgreSQL without it. Applied when the database is first
+      # initialised (a new pgdata volume).
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
     volumes:
       - pgdata:/var/lib/postgresql/data
     # Smooth background checkpoints under sustained traffic capture: a longer
@@ -57,6 +62,12 @@ services:
 
   artex:
     image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
+    # Same as docker-compose.yml: on native Linux the name does not resolve
+    # without this, which breaks the documented host.docker.internal
+    # endpoints (e.g. ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434
+    # for a host Ollama) in the GHCR deployment only.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -113,6 +124,18 @@ services:
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}
       # Clean-room re-verification of high and critical findings: off (empty) by default.
       ARTEX_CLEAN_ROOM_RETEST: ${ARTEX_CLEAN_ROOM_RETEST:-}
+      # Optional S3 task-archive storage; empty = local. See docs/task-archive-storage.md.
+      ARTEX_ARCHIVE_STORAGE: ${ARTEX_ARCHIVE_STORAGE:-}
+      ARTEX_ARCHIVE_S3_ENDPOINT: ${ARTEX_ARCHIVE_S3_ENDPOINT:-}
+      ARTEX_ARCHIVE_S3_REGION: ${ARTEX_ARCHIVE_S3_REGION:-}
+      ARTEX_ARCHIVE_S3_BUCKET: ${ARTEX_ARCHIVE_S3_BUCKET:-}
+      ARTEX_ARCHIVE_S3_PREFIX: ${ARTEX_ARCHIVE_S3_PREFIX:-}
+      ARTEX_ARCHIVE_S3_ACCESS_KEY_ID: ${ARTEX_ARCHIVE_S3_ACCESS_KEY_ID:-}
+      ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY: ${ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY:-}
+      ARTEX_ARCHIVE_S3_SESSION_TOKEN: ${ARTEX_ARCHIVE_S3_SESSION_TOKEN:-}
+      ARTEX_ARCHIVE_S3_PATH_STYLE: ${ARTEX_ARCHIVE_S3_PATH_STYLE:-}
+      ARTEX_ARCHIVE_S3_SSE: ${ARTEX_ARCHIVE_S3_SSE:-}
+      ARTEX_ARCHIVE_S3_KMS_KEY_ID: ${ARTEX_ARCHIVE_S3_KMS_KEY_ID:-}
       ARTEX_DNSLOG_POLL_INTERVAL: ${ARTEX_DNSLOG_POLL_INTERVAL:-}
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
