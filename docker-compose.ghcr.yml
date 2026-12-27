@@ -62,10 +62,6 @@ services:
 
   artex:
     image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
-    # Same as docker-compose.yml: on native Linux the name does not resolve
-    # without this, which breaks the documented host.docker.internal
-    # endpoints (e.g. ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434
-    # for a host Ollama) in the GHCR deployment only.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
